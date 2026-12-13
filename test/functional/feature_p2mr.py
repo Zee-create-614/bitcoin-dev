@@ -666,9 +666,21 @@ class P2MRTest(BitcoinTestFramework):
 
         self.log.info("Activate P2MR")
         self.generate(node, ACTIVATION_HEIGHT - 1 - node.getblockcount(), sync_fun=self.sync_blocks)
+        # "active" describes the block after the queried block. The script
+        # flags describe the queried block itself, even for historical queries.
+        before = node.getbestblockhash()
         assert_equal(node.getdeploymentinfo()["deployments"]["p2mr"]["active"], True)
+        assert_equal(node.getp2mrtripwireinfo()["active"], True)
         self.generate(node, 1, sync_fun=self.sync_blocks)
-        assert "P2MR" in node.getdeploymentinfo()["script_flags"]
+        assert_equal(node.getp2mrtripwireinfo()["active"], True)
+        for block, active, enforced in [
+            (node.getblockhash(ACTIVATION_HEIGHT - 2), False, False),
+            (before, True, False),
+            (node.getbestblockhash(), True, True),
+        ]:
+            info = node.getdeploymentinfo(block)
+            assert_equal(info["deployments"]["p2mr"]["active"], active)
+            assert_equal("P2MR" in info["script_flags"], enforced)
 
         self.test_cases()
         self.test_depth_zero()
