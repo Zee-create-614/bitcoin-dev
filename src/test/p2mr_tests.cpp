@@ -8,12 +8,14 @@
 #include <crypto/p521.h>
 #include <crypto/sha512.h>
 #include <crypto/shrincs.h>
+#include <hash.h>
 #include <key_io.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/p2mr.h>
+#include <script/script.h>
 #include <script/script_error.h>
 #include <script/sigcache.h>
 #include <script/solver.h>
@@ -126,8 +128,16 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
     BOOST_CHECK_EQUAL(ecc_key.size(), P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE);
     BOOST_CHECK_EQUAL(HexStr(ecc_key), keys["ecc_pubkey_98"].get_str());
 
+    const auto set_annex = [](ScriptExecutionData& data, const auto& stack) {
+        BOOST_REQUIRE(stack.size() == 3 || stack.size() == 4);
+        data.m_annex_present = !stack.back().empty() && stack.back()[0] == ANNEX_TAG;
+        BOOST_REQUIRE_EQUAL(stack.size(), (data.m_annex_present ? 4U : 3U));
+        if (data.m_annex_present) data.m_annex_hash = (HashWriter{} << stack.back()).GetSHA256();
+        data.m_annex_init = true;
+    };
+
     SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
-    size_t valid{0};
+    size_t valid{0}, annex_controls{0};
     for (const UniValue& vec : file["vectors"].getValues()) {
         const std::string comment{vec["comment"].get_str()};
         CMutableTransaction mtx;
@@ -155,7 +165,8 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
 
         // The parts of the witness.
         const auto& stack{tx.vin[0].scriptWitness.stack};
-        BOOST_REQUIRE_EQUAL(stack.size(), 3U);
+        ScriptExecutionData execdata{};
+        set_annex(execdata, stack);
         const auto pubkey{ParseHex(vec["pubkey"].get_str())};
         BOOST_CHECK(pubkey == (is_ecc ? ecc_key : pqc_key));
         const CScript leaf_script{CScript{} << pubkey << OP_CHECKSIG};
@@ -171,9 +182,6 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         const uint8_t hash_type{static_cast<uint8_t>(vec["hash_type"].getInt<int>())};
         const uint8_t key_version{static_cast<uint8_t>(vec["key_version"].getInt<int>())};
         BOOST_CHECK_EQUAL(key_version, is_ecc ? P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1 : P2MR_PQC_KEY_HYBRID_SECP256K1);
-        ScriptExecutionData execdata;
-        execdata.m_annex_init = true;
-        execdata.m_annex_present = false;
         execdata.m_tapleaf_hash_init = true;
         execdata.m_tapleaf_hash = leaf_hash;
         execdata.m_codeseparator_pos_init = true;
@@ -183,6 +191,40 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         uint256 sighash;
         BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, hash_type, is_ecc ? SigVersion::P2MR_ECC : SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, key_version));
         BOOST_CHECK_EQUAL(HexStr(sighash), vec["sighash"].get_str());
+
+        // Compare just the signature message for an annex consisting of 0x50
+        // followed by zeros. The original signatures cover the no-annex message.
+        // The lengths straddle the CompactSize boundary and the 520-byte limit
+        // on ordinary ECC stack elements. The annex is outside the script stack.
+        const std::string& original{vec["sighash"].get_str()};
+        if (original == "17034732c5b0867c207f2cc98bd3fc86a4b599ed2b59e6a4c1d8642bc5dbe510" ||
+            original == "e160c0a17d35f6b4fc1789dbdf01900e4584bb95978971fde400fa54bb881f6d") {
+            ++annex_controls;
+            struct AnnexCase {
+                size_t size;
+                const char* pqc;
+                const char* ecc;
+            };
+            // Independently computed with SHA256 over the BIP341 signature
+            // message, including the P2MR key version and SHA256(ser_string(annex)).
+            constexpr AnnexCase cases[]{
+                {1, "821f2c228d5b15833472186cb2fd1644999148fb050624536fb468b382a68b8f", "836b1336e39b962bd97256f0b1a663bb3b641163a471ae06577587e57b187e88"},
+                {252, "c07d7bea1ff2a4bd2d0fbe98a6782cd65879556c3c9f92343cb5f94cbaf0e24f", "0dfdb72280b98ff7a9bf101f410d245e28e517aae6dcc9a8d03f5316acdb84e8"},
+                {253, "b680f28c31f0cee14f52467e89630297a3ca604452414383b855c8795cd2e9c0", "f285fc16297f34fa82524b063070127f10c27bc2b0f8909ea629a0d857f9bd58"},
+                {521, "a91314fb1e7b50dd5014f04963cbcd282af2bb7afbbcc221aa4fbacee999400c", "20104fdac8a9782974e764139fa7097bb72cb4b4876463829408569761e20804"},
+            };
+            auto with_annex{stack};
+            for (const auto& test : cases) {
+                with_annex.emplace_back(test.size, 0);
+                with_annex.back()[0] = ANNEX_TAG;
+                auto annex_data{execdata};
+                set_annex(annex_data, with_annex);
+                uint256 digest;
+                BOOST_REQUIRE(SignatureHashSchnorr(digest, annex_data, tx, 0, hash_type, is_ecc ? SigVersion::P2MR_ECC : SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, key_version));
+                BOOST_CHECK_MESSAGE(HexStr(digest) == (is_ecc ? test.ecc : test.pqc), comment << ", annex size " << test.size);
+                with_annex.pop_back();
+            }
+        }
 
         // The signature is the parts, weakest first, then the hash type unless it is SIGHASH_DEFAULT.
         const auto secp256k1_msg{ParseHex(vec["secp256k1_msg"].get_str())};
@@ -212,6 +254,7 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         }
     }
     BOOST_CHECK_GE(valid, 4U);
+    BOOST_CHECK_EQUAL(annex_controls, 2U);
 }
 
 BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
