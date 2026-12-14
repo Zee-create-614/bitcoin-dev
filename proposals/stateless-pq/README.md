@@ -1,58 +1,62 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause -->
 
-# Stateless post-quantum Bitcoin spending
+# Stateless post-quantum Bitcoin authorization
 
-**Unnumbered discussion draft · version 0.1.0 · 2026-12-13**
+**Research draft · version 0.2.0 · December 14, 2026**
 
-This draft proposes a narrowly scoped Bitcoin output design for stateless post-quantum authorization and predictable wallet recovery. It is intended for public technical review and is published in the `proposals/stateless-pq/` directory on a dedicated branch of the maintainer's Bitcoin fork.
+This proposal studies a fixed Bitcoin authorization format that requires stateless post-quantum signatures, with no elliptic-curve spending alternative. It includes wallet recovery, legacy migration, transaction costs and explicit deployment gates. The current candidate uses **ML-DSA-87**, a standardized NIST Category 5 signature scheme. That category describes the primitive, not every security property of Bitcoin.
 
-The candidate uses **SLH-DSA-SHA2-128s exactly as specified by NIST FIPS 205** and a fixed single-key or threshold policy. It accepts neither stateful signatures nor an alternative elliptic-curve spending path. Its purpose is to examine whether removing persistent signing-slot state is worth the substantial transaction cost and reduced script flexibility.
+**Status:** unnumbered, AI-assisted discussion draft in the maintainer's fork. No network upgrade, allocated witness version, working signature/consensus implementation, independent human security audit or activation recommendation is claimed. Do not create or fund experimental addresses from this text.
 
-**This is a proposal, not an assigned BIP, Bitcoin upgrade, wallet, reference implementation, security proof, or recommendation to move funds.** No witness version has been assigned. Do not generate or fund real addresses from this document.
+## Start here
 
-## Read the proposal
-
-| Document | Purpose |
+| Document | What it establishes |
 | --- | --- |
-| [BIP-style draft](bip-stateless-hash-signature-outputs.md) | Candidate serialization, authorization, transaction commitment, and consensus boundaries |
-| [Proposal and rationale](docs/proposal.md) | The problem, design choices, alternatives, and reasons to reject the candidate |
-| [Recovery and multisig requirements](docs/recovery.md) | Static backup information, signer behavior, and interoperability work |
-| [Threat model](docs/threat-model.md) | Security claims, assumptions, failure cases, and exclusions |
-| [Transaction cost analysis](docs/costs.md) | Reproducible byte accounting; calculations, not execution benchmarks |
-| [Related work and references](docs/related-work.md) | Existing proposals and standards this work builds on |
-| [Review questions and test plan](docs/review.md) | Unresolved decisions and tests that have not yet been implemented |
+| [Design rationale](docs/proposal.md) | Requirements, alternatives, decisions, tradeoffs and reasons to reject the design |
+| [BIP-style candidate specification](bip-stateless-pq-authorization.md) | Exact policy/witness encodings, domains, signing message and proposed authorization rules |
+| [Signature choice](docs/signature-choice.md) | ML-DSA, SLH-DSA, SHRINCS, Falcon/FN-DSA and hybrid comparison |
+| [Migration](docs/migration.md) | Exposure of existing outputs, timing constraints and limits of rescue after a break |
+| [Recovery](docs/recovery.md) | Entropy, static policy metadata, multisig restoration and device requirements |
+| [Threat model](docs/threat-model.md) | Protected operations, assumptions, residual hash limits and common failure modes |
+| [Costs and reproducible calculation](docs/costs.md) | Full witness accounting, fees, the executable model and its limits |
+| [Related work](docs/related-work.md) | Current proposals, version differences and the case for reusing existing work |
+| [Review and acceptance gates](docs/review.md) | Required implementation evidence, external review and stop conditions |
+| [Evidence record](docs/evidence.md) | What was actually checked and what remains untested |
 
-## What is concrete, and what is unfinished?
+## What changed from the first draft?
 
-The draft defines a candidate fixed-policy encoding, exact witness layout, a transaction digest, and verification conditions. The proposed witness version remains symbolic. A deployment specification would still need an allocated witness version, a calibrated verification-work budget, activation rules, a reference implementation, interoperable wallet transport and derivation rules, test vectors, and independent review.
+- **Signature selection now has an explicit decision record.** ML-DSA-87 replaces the earlier SLH-DSA-128s baseline as the candidate. This introduces lattice assumptions and raises the signature security target; it is not a claim that one family is universally superior.
+- **Unused multisig public keys need not be transmitted.** A complete policy contains 64-byte identifiers; a spend reveals only the selected full keys and signatures. The simpler full-key approach is measured separately.
+- **New transaction commitments use SHA-512 throughout.** Wider final and component hashes avoid retaining the old application's short collision-binding layer. The 32-byte output root and existing transaction IDs remain explicit limitations.
+- **Migration and recovery are part of the analysis.** Existing ECC outputs must move while their authorization is still secure. A firmware update does not retroactively protect them.
+- **Costs are executable arithmetic.** The repository includes a Python serialization model and a checked CSV, with no claims of cryptographic or runtime testing.
 
-No code implementing signing, verification, or consensus is included. No cryptographic test vectors or performance results are claimed. The CSV in [data/transaction-costs.csv](data/transaction-costs.csv) contains calculated serialization sizes under the assumptions in the cost document.
+The [v0.1 snapshot](https://github.com/Zee-create-614/bitcoin-dev/tree/43a130dcd481449b134f4cc35e97e03aaa3ac1ab/proposals/stateless-pq) is preserved in Git history. The branch retains its original name; the document version above identifies the current revision.
 
-## The central trade-off
+## The proposed authorization contract
 
-For one input and two outputs with 34-byte scriptPubKeys, using current witness weighting:
+For outputs of this format, every valid spend must contain the required stateless ML-DSA-87 authorizations. The format contains no ECC-only path, signing-counter-dependent alternative, hidden recovery branch or unknown-version success rule. Restoring a wallet must not require consumed signing-slot history; authentic static policy metadata and sufficient signing secrets are still necessary.
 
-| Authorization | Calculated transaction size |
-| --- | ---: |
-| Current Taproot single-key, 64-byte signature | 154 vB |
-| Candidate stateless 1-of-1 | 2,112 vB |
-| Current Taproot script-path 2-of-3, specified example | 206 vB |
-| Candidate stateless 2-of-3 | 4,094 vB |
+A new fixed format has costs: it consumes consensus complexity, exposes the full participant policy when spent, and excludes arbitrary script contracts. A strictly registered P2MR profile might meet the practical requirements more simply. That comparison is a central review question.
 
-These are different security constructions, not interchangeable products. At an equal fee rate, the candidate examples cost approximately 13.7 times and 19.9 times their respective current examples. The draft does **not** claim cheaper transactions or stronger security in every dimension.
+## Calculated transaction sizes
 
-## Scope and contribution
+One input, two 34-byte output scripts, ordinary witness weighting, no additional discount:
 
-Stateless signatures, SLH-DSA, SHRINCS's stateless component, and post-quantum wallet descriptors are existing work. This draft claims no invention of those primitives. Its candidate contribution is the combination of an explicitly restricted spending format, recovery requirements, and transparent cost accounting. Whether that merits a separate BIP or belongs in another proposal is a review question.
+| Authorization | Single-key example | 2-of-3 example |
+| --- | ---: | ---: |
+| Current Taproot comparison | 154 vB | 206 vB |
+| Original SLH-DSA-128s draft | 2,112 vB | 4,094 vB |
+| ML-DSA-87 with full public-key policy | 1,946 vB | 4,400 vB |
+| **Revised ML-DSA-87 candidate** | **1,962 vB** | **3,801 vB** |
+| SLH-DSA-256s full-key comparison | 7,604 vB | 15,086 vB |
 
-The fixed format deliberately excludes arbitrary scripts, hidden recovery branches, ECC-only alternatives, and stateful signature modes. It does not change legacy coins or propose freezing them. It does not provide Lightning, script-enforced timelocks, signature aggregation, or a compact threshold-signature protocol.
+These examples are different security constructions. The revised candidate remains about **12.7 times** and **18.5 times** the respective Taproot comparison sizes. It removes the stateful-path fee choice inside this format; it does not solve Bitcoin-wide fee incentives or make additional network data free. [Assumptions and commands](docs/costs.md).
 
-## Publication and authorship
+## What is still required?
 
-Maintainer: [Zee-create-614](https://github.com/Zee-create-614). The [review questions](docs/review.md) identify the most useful areas for feedback. Reviews should cite the document, section and version, and give a specific correction or counterexample where possible.
+The next evidence must include independent signature and consensus implementations, exact valid/invalid integration vectors, adversarial resource measurements, compatible wallet transport/derivation, recovery on real signing hardware, and external cryptographic and Bitcoin consensus review. A calibrated work budget and activation plan do not exist yet.
 
-Prepared with AI assistance at the repository owner's request. Publication is not evidence of independent cryptographic review. Reviewers should verify the cited standards, encodings, threat assumptions, and arithmetic. No endorsement by Mike Belshe, the SHRINCS authors, Bitcoin developers, hardware-wallet vendors, or any standards body is implied.
+The credible claim is a specified candidate with a reproducible price and explicit assumptions. "Quantum-proof forever" is not an established property. Rejecting or folding this work into an existing proposal would be a valid review outcome.
 
-This own-fork draft has not been submitted to `bitcoin/bips` or the Bitcoin Development Mailing List. BIP numbers are assigned by BIP editors under [BIP 3](https://github.com/bitcoin/bips/blob/master/bip-0003.md). A public GitHub draft is an early discussion artifact, not network acceptance.
-
-Licensed under [BSD-2-Clause](LICENSE).
+Maintainer: [Zee-create-614](https://github.com/Zee-create-614). Prepared with AI assistance; no endorsement by Mike Belshe, Bitcoin maintainers, standards bodies or wallet vendors is implied. Formal numbering and upstream submission follow [BIP 3](https://github.com/bitcoin/bips/blob/master/bip-0003.md). [BSD-2-Clause license](LICENSE).

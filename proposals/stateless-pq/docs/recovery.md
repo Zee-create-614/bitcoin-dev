@@ -1,81 +1,97 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause -->
 
-# Recovery and multisig requirements
+# Recovery and wallet interoperability
 
-These are design requirements for future wallet integration, not a claim that any existing wallet implements the proposal. No descriptor spelling, derivation path, or PSBT field number is allocated here. Relevant prior work is [PQDESC](https://github.com/bitcoin/bips/pull/2409), itself an evolving draft.
+Research revision 0.2.0 — 2026-12-14.
 
-## Recovery contract
+These are requirements for future wallet integration with the [candidate specification](../bip-stateless-pq-authorization.md), not a claim that an existing wallet implements it. No descriptor spelling, derivation path, PSBT field number, hardware support, or complete interoperable recovery format is allocated here. Those remain deployment blockers.
 
-A conforming implementation should be able to restore authorization capability from the required secrets and static policy metadata without retrieving the original device's one-time signing-slot history. Lost transaction history may complicate discovery, balance display, or prevention of conflicting transactions; it must not make an otherwise correct stateless signature cryptographically unsafe.
+## 1. The recovery contract
 
-This is not a seed-only promise. A multisig seed identifies one participant's secret material, not the complete spending policy or the other participants' keys.
+The fixed m-of-n policy commits to all n sorted 64-byte identifiers of canonical ML-DSA-87 public keys. Spending reveals that complete commitment list, but only the m selected public keys and m signatures. Recovery therefore requires:
 
-## Necessary information
+- At least m surviving participant signing secrets, or seeds plus a fully specified derivation that reproduces those secrets.
+- The exact complete policy: its version, threshold and all n public-key commitments in canonical order.
+- Authentic metadata sufficient to reproduce and recognize the output, including network, activated witness version and the applicable derivation and discovery conventions.
 
-The eventual recovery format must identify, unambiguously:
+The n-m absent participants' secret seeds and full public keys are not required by this witness format if their commitments are available. The policy cannot be reconstructed from m seeds alone when the remaining commitments are missing. This distinction is a deliberate reason to use a committed-key-list policy and must be tested against the simpler full-key-list alternative.
 
-- Network and the intended activated output type, including the assigned witness version.
-- Cryptographic suite, policy version, threshold, and complete participant set.
-- The canonical key order, with a mapping to human-recognizable signer identities.
-- Exact private-key derivation rules and their version, account/branch/index information, and domain separation.
-- The public-key material or derivation/precomputation records necessary to reconstruct each historical policy.
-- Address-discovery conventions, including how unused precomputed receiving policies are identified.
-- Integrity information that allows a signer to detect substitution of policy metadata.
+The benefit is restoration without a history of consumed one-time signing slots. It is not seed-only recovery of arbitrary multisig policies, perfect discovery from incomplete backups, or immunity from losing too many secrets.
 
-This list describes required semantics. It is not a wire-format definition or an assignment of PSBT fields.
+| Example: 2-of-3 recovery | Result required by this design |
+| --- | --- |
+| Two correct participant secrets, their derivation metadata, and all three authentic commitments | Reconstruct the original policy and sign with the two surviving keys. |
+| Two correct participant secrets but the third commitment is lost | Incomplete recovery unless an authenticated source supplies that commitment. Do not replace it with a new key. |
+| One surviving participant secret and all commitments | Cannot spend; public records do not reduce the threshold. |
+| Two restored devices containing the same participant secret | One participant, not a two-signature quorum. |
 
-## Static metadata is not necessarily a small universal file
+## 2. What must be backed up
 
-Hash-based keys do not automatically inherit BIP 32's public child derivation. A watch-only coordinator may need a precomputed pool of participant public keys or interaction with signers to prepare receiving policies. Recovery must explain how all cosigner keys for each policy are recovered, including when one participant is permanently unavailable.
+An eventual portable format must unambiguously identify the network, assigned witness version, cryptographic suite, policy version, m, n and every sorted commitment. It must associate commitments with recognizable participant identities without making that display mapping consensus data. It must also record exact private-key derivation rules and their version, key-generation inputs, domain separation, and account/branch/index information where those concepts are supported.
 
-In particular, a 2-of-3 wallet must not accidentally require all three secret seeds to reconstruct the public policy needed by the two surviving signers. Complete public policy records or a separately specified mechanism must solve this before implementation can claim fault-tolerant recovery.
+For each funded or potentially funded receiving policy, recovery must have the public commitment list or a specified mechanism that reliably reconstructs it without requiring unavailable participants. Metadata must permit a signer to authenticate the intended policy and detect substitution. A checksum detects accidental corruption; by itself it does not authenticate an adversarial coordinator's policy.
 
-New accounts or new participants can require updates to static wallet metadata. The claimed benefit is absence of a counter that must be updated after every signature; it is not a promise that a wallet's entire backup is immutable forever.
+Public policy records are not spending secrets, but exposing them can reveal ownership relationships and participant structure. Their integrity, availability and privacy matter. Protect them in backups separately from the secrecy requirements for signing material, with enough redundancy that loss of one participant does not also destroy the only complete policy record.
 
-## Signing and policy registration
+This is a semantic backup contract, not a wire format. Defining its canonical encoding, integrity mechanism and cross-vendor behavior is required before a wallet can claim conforming recovery.
 
-Each signing device should independently establish the intended policy and verify its commitment before approving a spend. A coordinator's assertion that an output is "post-quantum" is insufficient.
+## 3. Entropy and derivation
 
-The signer must verify recipients, amounts, total fee, all input data required by the digest, and change classification. It must reject policy substitution, threshold reduction, substituted cosigner keys, a different suite, or a different output format. A lower threshold cannot be accepted merely because its keys look familiar.
+The candidate wallet profile requires signing material generated with at least 256 bits of entropy for its intended primitive target. Fresh, independent 256-bit participant roots are recommended. A 128-bit seed expanded into a longer byte string still provides at most its original entropy. Distinct derived keys from a single root are not independent against compromise of that root.
 
-The proposed ALL-only digest commits to every input's amount and script and every output. A coordinator must supply those data. Independent UTXO verification and signer UI design remain necessary; a signature algorithm does not provide them.
+[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) specifies the ML-DSA algorithm, but it does not supply this proposal's complete wallet derivation, account, discovery and backup standard. A reviewed mapping from participant root and derivation metadata to exact FIPS key-generation inputs remains necessary. This document intentionally does not invent an interoperable KDF by implication or reuse an unallocated descriptor field.
 
-## Independent-key multisig
+An old elliptic-curve private key must not be the sole new PQ secret when the migration threat includes recovery of that ECC key. [BIP 32](https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki) makes the chain code public in an xpub. If the corresponding point's private scalar is recovered, the attacker has the extended private key at that node and can derive both normal and hardened descendants below it. That is an inference from BIP 32's derivation rules; it does not prove that the original seed or a hardened ancestor has been recovered. Reusing a seed needs a separate assessment of its entropy and exposure.
 
-The candidate is ordinary m-of-n authorization using m complete signatures. It is not a compact threshold-signature or aggregation protocol.
+## 4. Receiving policies and discovery
 
-Keys must be distinct under the consensus encoding. Actual independence remains an operational requirement: two devices restored from the same participant seed are backups of one participant, not two independent cosigners. Distinct keys derived from a single compromised master secret may also fail together.
+ML-DSA does not automatically inherit BIP 32's public child-derivation arithmetic. A watch-only coordinator may need public keys or commitments precomputed by each participant, interaction with signers, or another separately reviewed derivation construction. A range of future receiving addresses cannot be assumed derivable from an ECC-style xpub.
 
-The full key list remains available during recovery so that the policy commitment can be reconstructed. A signer must not silently replace a missing participant with a new key inside an existing output; changing the policy requires a valid spend into a new output.
+For a precomputed pool, the wallet must preserve the complete policy record before accepting funds to that policy, maintain a documented allocation/discovery convention, and make the necessary records recoverable without all n signers. A restored cursor may repeat a receiving address or complicate discovery; it must not cause reuse of a one-time cryptographic signing slot because this suite has no such allocation requirement.
 
-## Restoring a participant
+“Static metadata” means policy information independent of each signing event. It does not mean one universal backup remains sufficient after creating unlimited new accounts, adding participants or extending receiving pools. The exact update, authentication and recovery behavior of those records remains part of the wallet specification to be completed.
 
-A future interoperable recovery procedure should:
+## 5. Policy registration and transaction review
 
-1. Restore the participant's secret material using the specified derivation and suite.
-2. Import and authenticate the required public policy records.
-3. Recompute the relevant keys, sorted policy bytes, and output commitments.
-4. Discover UTXOs under the documented receiving/change conventions.
-5. Verify the intended destination and fee on each participating signer.
-6. Produce a fresh stateless signature for the replacement transaction.
+Each signer must establish the intended policy, verify its full commitment list and threshold, and recompute the output commitment. It must reject substituted keys, a reduced threshold, an unintended suite or output format, or a host's claim that an unfamiliar policy is safe. Distinct identifiers do not prove that different humans independently control the corresponding secrets.
 
-The procedure must remain valid after an unbroadcast prior signature, an aborted signing session, or restoration on a second device. These situations may cause transaction conflicts, but must not introduce one-time-slot reuse in the selected signature suite.
+Signers must review transaction recipients, amounts, total fee and change and authenticate the spent-output data required by the new message. The candidate commits to every input's amount and script and every output; therefore a coordinator must provide those data. It must not replace transaction review with an unauthenticated host-provided message digest or internal ML-DSA message representative.
 
-## Required future interoperability tests
+Change must match an authenticated intended policy. Rekeying or changing the threshold requires a valid spend into a new output and explicit registration of the replacement policy. A missing participant cannot be silently replaced inside an existing commitment.
+
+The format uses m independent full signatures, not a compact threshold-signature or aggregation protocol. A common break of ML-DSA remains a common failure across those signatures. Multisig addresses individual key compromise and operational control; it does not create primitive diversity.
+
+## 6. Restore without signing history
+
+A future interoperable procedure must restore each available participant's signing material, import authentic public policy and derivation records, regenerate the selected keys, recompute canonical policy bytes and output commitments, discover relevant UTXOs, review the replacement transaction and produce new signatures.
+
+This procedure must remain cryptographically safe after an unbroadcast signature, an aborted signing session, replacement-by-fee, or restoration on another device. Different transactions still require different signatures under the candidate's all-inputs/all-outputs message. Two restored copies may sign conflicting transactions; the absence of a one-time-slot hazard does not remove Bitcoin's double-spend rules or coordination requirements.
+
+Statelessness also does not prevent poor randomness, side-channel leakage, fault attacks, malicious firmware or signing an attacker's destination. The FIPS hedged signing mode and any deterministic mode need explicit implementation and hardware-security treatment. A restored device's safety cannot be inferred solely from the absence of a counter.
+
+## 7. Existing interoperability work is a starting point
+
+[PQDESC PR 2409 at commit 77f6856](https://github.com/quantova-inc/bips/blob/77f685607b256fc78f72171b8c6b4782374deeed/bip-pqdesc.mediawiki) proposes PQ derivation, descriptors and PSBT fields. The reviewed draft specifies ML-DSA-44 and SLH-DSA-SHA2-128s and models one public key and signature per algorithm per input. It does not already define this candidate's ML-DSA-87 m-of-n policy, selected-key indices, 64-byte commitment lists or recovery contract.
+
+The proposal should coordinate with that work, identify the additional semantics and obtain interoperable encodings through the relevant process. It must not relabel a current algorithm identifier, infer support from a general PSBT parser, or claim automatic hardware-wallet compatibility. The differences are deployment work, not minor spelling choices.
+
+## 8. Required future interoperability tests
 
 | Scenario | Required outcome |
 | --- | --- |
-| Original device destroyed; correct secrets and public policy available | Reconstruct the same policy and authorize a spend |
-| Old backup restored after an unbroadcast signature | Sign without needing a consumed-slot counter |
-| Two restored copies of one participant sign different transactions | Both signatures verify individually; normal double-spend rules still apply |
-| One participant lost in 2-of-3 | Two remaining participants can reconstruct the complete policy and sign |
-| Cosigner public record missing | Explicit incomplete recovery; no guessed policy or false success |
-| Coordinator supplies a weaker policy | Signers reject the substitution |
-| RBF transaction changes outputs or fee | Prior signatures fail for the modified digest; new signatures are required |
-| Device firmware cannot support the suite within safe resources | Clear lack of support; no downgrade to another authorization mode |
+| Original device destroyed; m correct secrets and complete policy available | Reconstruct the same output and spend with the surviving quorum. |
+| One participant permanently absent in 2-of-3 | Two remaining participants recover without the absent secret or full public key, using its authentic commitment. |
+| Required commitment or derivation record missing | Explicit incomplete recovery; no guessed policy or false success. |
+| Old backup restored after an unbroadcast signature | Sign without a consumed-slot history. |
+| Two copies of one participant sign conflicting transactions | Each signature verifies individually; normal double-spend rules apply. |
+| Coordinator supplies different threshold, key order or commitments | Reject substitution rather than sign a familiar-looking weaker policy. |
+| Replacement transaction changes fee, destination or another committed field | Existing signatures do not authorize the changed message; obtain new signatures. |
+| Receiving pool extends beyond the backed-up records | Documented discovery/recovery behavior; no silent claim that a seed restores missing cosigner metadata. |
+| Device cannot safely support the suite's resources | Explicit lack of support; no downgrade to ECC, a smaller suite or stateful signing. |
+| Two independent wallet implementations exchange a recovery package and signing request | Reconstruct identical policy/output bytes and verify identical authorization semantics. |
 
-These tests are planned, not executed. Existing Jade, Trezor, Ledger, or other hardware-wallet compatibility has not been established.
+These are planned tests, not executed results. No present hardware-wallet or custody-system support is established by this document.
 
-## Remaining risks
+## 9. Inheritance and continued access
 
-Recovery is still impossible if too many signing secrets or necessary public policy records are lost. Statelessness does not defend stolen seeds, malicious firmware, false transaction displays, insecure randomness, or signing the attacker's destination. The fixed format also offers no alternate inheritance or time-delayed recovery branch. Such functionality would require another explicitly analyzed design.
+Heirs and replacement operators need access arrangements for the required quorum and authentic policy/derivation records. The fixed policy has no alternate inheritance or time-delayed recovery branch. Backups must be tested before funding, reviewed when participants or receiving records change, and transferred securely as operational custody changes. If too many secrets or necessary policy records are lost, the absence of a signing counter does not make recovery possible.

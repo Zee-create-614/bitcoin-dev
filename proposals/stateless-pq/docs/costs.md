@@ -1,173 +1,91 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause -->
 
-# Calculated transaction costs
+# Reproducible transaction-size and fee analysis
 
-This appendix calculates the serialized sizes of the candidate in the [discussion draft](../bip-stateless-hash-signature-outputs.md). These are arithmetic results from the specified encodings, not measured signing performance, cryptographic tests, interoperability results, or a security audit. The machine-readable results are in [transaction-costs.csv](../data/transaction-costs.csv).
+Version 0.2.0 · 2026-12-14
 
-The candidate uses the unchanged SLH-DSA-SHA2-128s signature size of **7,856 bytes** and public-key size of **32 bytes** from FIPS 205 [1]. Its signatures receive the ordinary witness weight treatment in BIP 141 [2]. No additional witness discount or increase in block capacity is assumed.
+## What was measured
 
-## Comparison assumptions
+[analysis/cost_model.py](../analysis/cost_model.py) serializes **synthetic placeholder data** into witness and transaction byte strings. It checks their lengths, weight and virtual size against separately stated fixtures and equations. It generates [transaction-costs.csv](../data/transaction-costs.csv).
 
-Every transaction has one input and two outputs. Each output has a **34-byte scriptPubKey**: a one-byte witness-version opcode, a one-byte push opcode, and a 32-byte program. The output's complete serialization is 43 bytes, including value and length prefix. A "34-byte output" in this appendix never means the complete serialized output or a 34-byte program payload.
+These are serialization calculations. The placeholders are not valid keys/signatures for spending, and no cryptographic signing, verification, consensus, runtime or hardware benchmark was run. The alternative full-key formats are comparison models, not additional valid modes of the candidate.
 
-All inputs are native witness spends with empty scriptSig. There is no annex. Input and output counts fit in one-byte CompactSize encodings. All CompactSize encodings are minimal. No other inputs, outputs, or witness items are omitted from the transaction-size totals.
+Run from the proposal directory with Python 3's standard library:
 
-The baselines are:
-
-- **P2TR key path:** one 64-byte BIP 340 signature, using the BIP 341 default sighash encoding without an appended sighash byte [3,4].
-- **P2TR 2-of-3:** a BIP 342 CHECKSIGADD threshold script of 104 bytes, a 33-byte control block for a depth-zero script path, two 64-byte default-sighash signatures, and one empty signature slot [4,5]. The script has three 32-byte public-key pushes, three signature opcodes, and a threshold comparison. No extra witness item is assumed.
-
-The candidate's selected witness version remains unassigned. Any future valid `OP_W PUSH32 <32 bytes>` allocation has the same size used here. Candidate signatures do not append a sighash byte. Its policy, indices, and witness item counts are exactly those in the draft.
-
-The comparisons matching authorization thresholds are candidate **1-of-1 versus P2TR key path**, and candidate **2-of-3 versus P2TR 2-of-3**. Comparing 16-of-16 with either baseline is only a size reference; it does not compare equivalent authorization policies. Size similarity or difference also does not imply equivalent cryptographic security.
-
-## Base transaction size
-
-| Field | Bytes |
-| --- | ---: |
-| Version | 4 |
-| Input count | 1 |
-| Outpoint | 36 |
-| Empty scriptSig length | 1 |
-| scriptSig | 0 |
-| Sequence | 4 |
-| Output count | 1 |
-| First output: value + length + scriptPubKey | 8 + 1 + 34 = 43 |
-| Second output: value + length + scriptPubKey | 8 + 1 + 34 = 43 |
-| Locktime | 4 |
-| **Stripped transaction size** | **137** |
-
-The base weight is `4 * 137 = 548` weight units (WU). Marker and flag contribute another two witness bytes per transaction; they are not part of stripped size.
-
-## Candidate witness formula
-
-Let `C(x)` denote the number of bytes required to serialize the integer `x` using CompactSize:
-
-| Integer range | C(x) |
-| --- | ---: |
-| 0 through 252 | 1 |
-| 253 through 65,535 | 3 |
-| 65,536 through 4,294,967,295 | 5 |
-| Larger valid uint64 values | 9 |
-
-The policy payload length is `P(n) = 3 + 32*n`. A threshold `m` produces exactly `1 + 2*m` witness items: the policy followed by `m` index/signature pairs.
-
-Each pair occupies:
-
-| Item | Serialization | Bytes |
-| --- | --- | ---: |
-| Index | One-byte length + one-byte index | 2 |
-| Signature | Three-byte length + 7,856-byte signature | 7,859 |
-| **Pair** | | **7,861** |
-
-The exact serialized witness size for one candidate input, excluding the transaction marker/flag, is:
-
-```text
-Winput(m,n) = C(1 + 2*m)
-            + C(3 + 32*n) + 3 + 32*n
-            + 7861*m
+```
+python analysis/cost_model.py
 ```
 
-For `1 <= m <= n <= 16`, this simplifies to:
+The script writes the CSV and reports its checks. It uses no network, wallet connection, secret material or external Python package.
 
-```text
-Winput(m,n) = 5 + 32*n + 7861*m    when n <= 7
-Winput(m,n) = 7 + 32*n + 7861*m    when n >= 8
+## Common assumptions
+
+Every row uses one input and two outputs, each with a 34-byte scriptPubKey. No annex or selectable sighash flag is included. The stripped transaction is 137 bytes: version 4, input count 1, input 41, output count 1, two 43-byte outputs, and locktime 4.
+
+Let W be the serialized input witness, including its stack-item count and every item's CompactSize length. Marker and flag add another two witness bytes:
+
+```
+weight = 4 * 137 + 2 + W = 550 + W
+vsize  = ceil(weight / 4)
+fee    = vsize * fee_rate_in_satoshis_per_vbyte
 ```
 
-At `n = 8`, the policy grows to 259 bytes, so its length prefix grows from one to three bytes. The witness item count remains one byte even at `m = 16`, when it is 33 items.
+Ordinary [BIP 141 weighting](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki) is retained. The model changes neither block capacity nor the discount. Output script byte contents do not affect these lengths. Placeholder scripts must not be used as addresses.
 
-For these one-input, two-output transactions:
+The current single-key comparison uses a 64-byte [BIP 340](https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki) key-path signature. The 2-of-3 comparison is a specified Taproot CHECKSIGADD script-path example: two 64-byte signatures, an empty placeholder, a 104-byte script and a 33-byte control block. Other tree depths and sighash choices have other costs.
 
-```text
-Wtransaction = 2 + Winput
-TotalBytes   = 137 + Wtransaction
-Weight       = 4*137 + Wtransaction
-Vsize        = ceil(Weight / 4)
+## Size results
+
+| Model | Policy | Witness bytes | Total bytes | Weight | vB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Taproot key path | 1-of-1 | 66 | 205 | 616 | 154 |
+| Taproot script example | 2-of-3 | 271 | 410 | 821 | 206 |
+| Original SLH-128s full keys | 1-of-1 | 7,898 | 8,037 | 8,448 | 2,112 |
+| Original SLH-128s full keys | 2-of-3 | 15,823 | 15,962 | 16,373 | 4,094 |
+| ML-DSA-87 full keys | 1-of-1 | 7,231 | 7,370 | 7,781 | 1,946 |
+| ML-DSA-87 full keys | 2-of-3 | 17,047 | 17,186 | 17,597 | 4,400 |
+| **Candidate ML-DSA-87 key commitments** | **1-of-1** | **7,296** | **7,435** | **7,846** | **1,962** |
+| **Candidate ML-DSA-87 key commitments** | **2-of-3** | **14,651** | **14,790** | **15,201** | **3,801** |
+| Candidate ML-DSA-87 key commitments | 3-of-5 | 22,008 | 22,147 | 22,558 | 5,640 |
+| Candidate ML-DSA-87 key commitments | 16-of-16 | 116,663 | 116,802 | 117,213 | 29,304 |
+
+The CSV additionally includes ML-DSA-65 and SLH-DSA-192s/256s full-key comparisons. Primitive sizes come from [FIPS 204 Table 2](https://nvlpubs.nist.gov/nistpubs/fips/nist.fips.204.pdf) and [FIPS 205 Table 2](https://nvlpubs.nist.gov/nistpubs/fips/nist.fips.205.pdf). These algorithms have different assumptions and security targets.
+
+## Deriving the candidate witness length
+
+Let C(x) be the byte length of CompactSize(x), and P = 3 + 64*n. The stack has 1 + 3*m items. Each selected participant contributes:
+
+- One-byte index plus its one-byte length: 2 bytes.
+- 2,592-byte public key plus a three-byte length: 2,595 bytes.
+- 4,627-byte signature plus a three-byte length: 4,630 bytes.
+
+Thus:
+
+```
+W = C(1 + 3*m) + C(P) + P + 7227*m
 ```
 
-For the P2TR key-path baseline, input witness size is `1 + (1 + 64) = 66` bytes. For the P2TR 2-of-3 baseline it is:
+For 1-of-1, P=67 and W=1+1+67+7227=7296. For 2-of-3, P=195 and W=1+1+195+14454=14651. At n=4, policy length crosses the 252-byte CompactSize threshold; the model checks this framing boundary rather than assuming one-byte lengths everywhere.
 
-```text
-1                         witness-item count
-+ 2*(1 + 64)              two signatures
-+ (1 + 0)                 one empty signature slot
-+ (1 + 104)               script
-+ (1 + 33)                control block
-= 271 bytes
-```
+The commitment variant costs 16 additional vB in the single-key example and saves 599 vB in 2-of-3 relative to a full-key ML-DSA-87 policy. When every participant signs, transmitting their commitments adds overhead; there is no universal size win. Its purpose is to reduce data for nonsigning participants while retaining the full policy.
 
-## Calculated transaction sizes
+## Fee-rate examples
 
-The "total witness bytes" column includes marker/flag. Input witness size does not.
-
-| Spend | Base bytes | Input witness bytes | Total witness bytes | Total serialized bytes | Weight (WU) | Vsize (vB) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| P2TR key path | 137 | 66 | 68 | 205 | 616 | 154 |
-| P2TR 2-of-3 CHECKSIGADD | 137 | 271 | 273 | 410 | 821 | 206 |
-| Candidate 1-of-1 | 137 | 7,898 | 7,900 | 8,037 | 8,448 | 2,112 |
-| Candidate 2-of-3 | 137 | 15,823 | 15,825 | 15,962 | 16,373 | 4,094 |
-| Candidate 16-of-16 | 137 | 126,295 | 126,297 | 126,434 | 126,845 | 31,712 |
-
-These figures establish a substantial byte cost for the candidate. They do not justify describing this candidate as a fee reduction.
-
-## Ratios and illustrative fees
-
-At the same integer fee rate, the relevant fee ratio is the ratio of **ceiling vsize**, not the unrounded weight ratio. Ratios below are rounded to six decimal places.
-
-| Candidate | Vsize ratio to P2TR key path | Vsize ratio to P2TR 2-of-3 |
-| --- | ---: | ---: |
-| 1-of-1 | 13.714286 | 10.252427 |
-| 2-of-3 | 26.584416 | 19.873786 |
-| 16-of-16 | 205.922078 | 153.941748 |
-
-For matching threshold comparisons, the candidate 1-of-1 has **13.714286 times** the key-path fee, and the candidate 2-of-3 has **19.873786 times** the present 2-of-3 fee under these assumptions. Their corresponding weight ratios are `8448/616 = 13.714286` and `16373/821 = 19.942753`. Ceiling vsize explains the latter difference.
-
-The examples below use `fee = vsize * rate`. They are not predictions of future fee markets or relay acceptance. All amounts are satoshis; no exchange rate is assumed.
-
-| Spend | At 1 sat/vB | At 10 sat/vB | At 50 sat/vB |
+| Example | At 1 sat/vB | At 10 sat/vB | At 50 sat/vB |
 | --- | ---: | ---: | ---: |
-| P2TR key path | 154 | 1,540 | 7,700 |
-| P2TR 2-of-3 | 206 | 2,060 | 10,300 |
-| Candidate 1-of-1 | 2,112 | 21,120 | 105,600 |
-| Candidate 2-of-3 | 4,094 | 40,940 | 204,700 |
-| Candidate 16-of-16 | 31,712 | 317,120 | 1,585,600 |
+| Taproot single key | 154 sat | 1,540 sat | 7,700 sat |
+| Candidate single key | 1,962 sat | 19,620 sat | 98,100 sat |
+| Taproot 2-of-3 example | 206 sat | 2,060 sat | 10,300 sat |
+| Candidate 2-of-3 | 3,801 sat | 38,010 sat | 190,050 sat |
 
-## Structural bound on authorization checks
+These are chosen fee scenarios, not live fee estimates or predictions. Relative to the specified Taproot examples, the candidate costs 12.7403x and 18.4515x at equal fee rates. Compared with the original draft it saves 150 and 293 vB respectively. No dollar-denominated price assumption is used.
 
-Under the existing 4,000,000-WU block-weight limit [2], counting only each serialized signature and its index gives the loose bound:
+For economic viability, wallets need a future-spend estimate based on policy and fee scenarios, not only the fee to create an output. Dust relay policy is not a guarantee that an output will be economical to spend. Batching and consolidation require separate input/output-distribution models; these examples do not demonstrate network-wide migration capacity.
 
-```text
-floor(4000000 / 7861) = 508 checks
-```
+## Bounds and tests performed
 
-The candidate's distinct, increasing indices and `n >= m` allow a stronger bound. Every signature check in an input requires a distinct 32-byte public key in that input's revealed policy. Public keys are not shared between serialized input witnesses. Therefore, each check accounts for at least `7861 + 32 = 7893` witness weight units, before counting policy headers, witness framing, base bytes, or any other block data:
+The candidate's largest policy is 1,027 bytes, with 49 witness items and 116,663 witness bytes at 16-of-16. Every required check consumes at least 7,227 witness bytes for selected items and a distinct 64-byte policy identifier. A loose block-weight bound is floor(4,000,000 / 7,291) = 548 checks, before all other overhead. It is not a throughput promise or safe CPU budget.
 
-```text
-floor(4000000 / 7893) = 506 checks
-```
+The executed script checks CompactSize boundary encodings, known single-key and multisig size fixtures, threshold/ordering/duplicate/identifier-length rejection in its small synthetic-policy serializer, and every candidate row against a separate length equation. A separate AI-assisted review recalculated all 16 CSV rows. These checks support byte accounting only.
 
-Thus **no valid block can contain more than 506 candidate authorization checks under these encodings and weight rules**. This is an upper bound, not a claim that a block containing 506 checks is achievable, nor a network throughput estimate.
-
-To illustrate how little room that bound leaves, 31 candidate inputs of 16-of-16 plus one input of 10-of-10 would contain 506 signatures. Their input-only weight, including each input's 41 stripped bytes and complete witness, is:
-
-```text
-31 * (4*41 + 126295) + (4*41 + 78937) = 3999330 WU
-```
-
-Only 670 WU would remain for block header, coinbase, transaction wrappers, marker/flag, outputs, and all other required data. This illustration deliberately does not assert those remaining requirements fit. Actual attainable capacity requires a separate complete-block calculation.
-
-The byte bound does **not** establish acceptable CPU or memory consumption. Before any deployment, worst-case verification, malformed-input handling, repeated mempool work, block validation, caching, and resource charging must be measured and specified. The draft's explicit verification-work budget remains unresolved.
-
-## References
-
-1. [NIST FIPS 205: Stateless Hash-Based Digital Signature Standard](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf), including the SHA2-128s parameter set and key/signature sizes.
-2. [BIP 141: Segregated Witness](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki), witness serialization, block weight, and transaction weight.
-3. [BIP 340: Schnorr Signatures for secp256k1](https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki), 64-byte signature encoding.
-4. [BIP 341: Taproot](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki), key-path and script-path witnesses, control blocks, and default sighash encoding.
-5. [BIP 342: Validation of Taproot Scripts](https://github.com/bitcoin/bips/blob/master/bip-0342.mediawiki), CHECKSIGADD and empty signature behavior.
-6. [Local discussion draft](../bip-stateless-hash-signature-outputs.md), candidate policy and witness encodings.
-
-## Copyright
-
-Licensed under [BSD-2-Clause](../LICENSE).
+The following remain unmeasured: worst-case verification and hashing time, signing latency, RAM/stack use, physical attack resistance, mempool DoS behavior, consensus acceptance, cross-vendor recovery, and mixed-block propagation. No block-work constant may be justified solely by this size table. [Required evidence](review.md).
