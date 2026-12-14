@@ -1,0 +1,6 @@
+spend,threshold_m,key_count_n,inputs,outputs,output_scriptpubkey_bytes,base_bytes,input_witness_bytes,marker_flag_bytes,total_witness_bytes,total_serialized_bytes,weight_units,virtual_bytes,fee_sats_at_1_sat_per_vb,fee_sats_at_10_sat_per_vb,fee_sats_at_50_sat_per_vb,vsize_ratio_to_p2tr_keypath,vsize_ratio_to_p2tr_2of3,weight_ratio_to_p2tr_keypath,weight_ratio_to_p2tr_2of3
+p2tr_keypath,1,1,1,2,34,137,66,2,68,205,616,154,154,1540,7700,1.000000,0.747573,1.000000,0.750305
+p2tr_2of3_checksigadd,2,3,1,2,34,137,271,2,273,410,821,206,206,2060,10300,1.337662,1.000000,1.332792,1.000000
+candidate_1of1,1,1,1,2,34,137,7898,2,7900,8037,8448,2112,2112,21120,105600,13.714286,10.252427,13.714286,10.289890
+candidate_2of3,2,3,1,2,34,137,15823,2,15825,15962,16373,4094,4094,40940,204700,26.584416,19.873786,26.579545,19.942753
+candidate_16of16,16,16,1,2,34,137,126295,2,126297,126434,126845,31712,31712,317120,1585600,205.922078,153.941748,205.917208,154.500609
