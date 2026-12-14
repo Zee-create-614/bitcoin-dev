@@ -4,19 +4,46 @@ on:
     branches: [ci/shrincs-native-checks]
 permissions: {}
 jobs:
-  test:
+  plan:
     if: github.repository == 'Zee-create-614/bitcoin-dev'
+    runs-on: ubuntu-24.04
+    outputs:
+      groups: ${{ steps.select.outputs.groups }}
+    steps:
+      - name: Select all groups or a Test-groups footer
+        id: select
+        shell: python
+        run: |
+          import json, os
+          groups = ['psbt', 'signet', 'shrincs', 'activation', 'policy', 'wallet']
+          with open(os.environ['GITHUB_EVENT_PATH']) as event:
+              message = json.load(event)['head_commit']['message']
+          for line in message.splitlines():
+              if line.startswith('Test-groups: '):
+                  selected = line.split()[1:]
+                  if not selected or not set(selected) <= set(groups):
+                      raise ValueError('Unknown test group')
+                  groups = list(dict.fromkeys(selected))
+                  break
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('groups=' + json.dumps(groups), file=out)
+  test:
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        group: [psbt, signet, shrincs, activation, policy, wallet]
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
     steps:
       - name: Prepare headless build tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends cmake ninja-build clang libboost-dev libsqlite3-dev
+          opts=(-o Acquire::Retries=3)
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            opts+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${opts[@]}" update -qq
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends cmake ninja-build clang libboost-dev libsqlite3-dev
       - name: Fetch the pinned test plan
         run: |
           git init -q .
